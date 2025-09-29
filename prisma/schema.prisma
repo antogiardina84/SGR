@@ -1,0 +1,370 @@
+// ============================================
+// SISTEMA GESTIONE RIFIUTI v2.0
+// Database Schema - Clean Start
+// Allineato ai dati reali Excel
+// ============================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// 1. GESTIONE UTENTI E SICUREZZA
+// ============================================
+
+enum UserRole {
+  ADMIN
+  MANAGER
+  OPERATOR
+  USER
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String
+  firstName String
+  lastName  String
+  role      UserRole @default(USER)
+  isActive  Boolean  @default(true)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  // Relazioni
+  deliveries  Delivery[]
+  processings Processing[]
+  auditLogs   AuditLog[]
+  
+  @@map("users")
+}
+
+// ============================================
+// 2. ANAGRAFICHE UNIFICATE
+// ============================================
+
+enum EntityType {
+  COMUNE          // Comuni siciliani (es. ACIREALE, SIRACUSA)
+  PRIVATO         // Clienti privati (es. DOMUS)
+  DESTINATARIO    // CSS per buoni di ritiro
+  TRASPORTATORE   // Aziende di trasporto
+}
+
+// ENTITÀ UNIFICATA: elimina Client/LogisticEntity/Contributor
+model Entity {
+  id          String     @id @default(uuid())
+  code        String?    @unique // Codice univoco (per comuni = codice bacino)
+  name        String
+  type        EntityType
+  
+  // Dati fiscali
+  vatNumber   String?
+  fiscalCode  String?
+  
+  // Indirizzo
+  address     String?
+  city        String?
+  province    String?
+  zipCode     String?
+  
+  // Contatti
+  phone       String?
+  email       String?
+  
+  // Specifico per COMUNE
+  basinCode   String?    // Codice bacino COREPLA (es. 9875090)
+  territories String[]   // Zone/frazioni del comune
+  
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  
+  // Relazioni
+  deliveriesAsContributor Delivery[]      @relation("EntityAsContributor")
+  pickupOrdersAsSender    PickupOrder[]   @relation("EntityAsSender")
+  pickupOrdersAsRecipient PickupOrder[]   @relation("EntityAsRecipient")
+  shipmentsAsTransporter  Shipment[]      @relation("EntityAsTransporter")
+  
+  @@map("entities")
+}
+
+// ============================================
+// 3. TIPOLOGIE MATERIALI (ALLINEATE AI DATI REALI)
+// ============================================
+
+enum MaterialType {
+  MONO        // Plastica monomateriale
+  MULTI       // Plastica multimateriale
+  OLIO        // Olio esausto
+  FLUSSO_A    // Flusso A specifico
+  FLUSSO_B    // Flusso B specifico
+}
+
+enum FlowType {
+  A
+  B
+}
+
+// ============================================
+// 4. BUONI DI RITIRO (MANTENIAMO FUNZIONALITÀ PERFETTA)
+// ============================================
+
+enum PickupOrderStatus {
+  DA_EVADERE
+  IN_EVASIONE
+  PRONTO
+  EVASO
+  COMPLETATO
+}
+
+model PickupOrder {
+  id              String             @id @default(uuid())
+  orderNumber     String             @unique
+  issueDate       DateTime
+  
+  // Entità coinvolte
+  senderId        String
+  sender          Entity             @relation("EntityAsSender", fields: [senderId], references: [id])
+  recipientId     String
+  recipient       Entity             @relation("EntityAsRecipient", fields: [recipientId], references: [id])
+  
+  // Dati operativi
+  basinCode       String
+  basinDescription String?
+  flowType        FlowType
+  materialType    MaterialType
+  
+  // Date operative
+  requestDate     DateTime?
+  availabilityDate DateTime?
+  loadingDateFrom DateTime?
+  loadingDateTo   DateTime?
+  
+  // Quantità e trasporto
+  expectedQuantity Decimal?          @db.Decimal(10, 3)
+  actualQuantity   Decimal?          @db.Decimal(10, 3)
+  finalQuantity    Decimal?          @db.Decimal(10, 3)
+  distanceKm       Decimal?          @db.Decimal(10, 3)
+  transportType    String?
+  
+  // Workflow
+  status          PickupOrderStatus  @default(DA_EVADERE)
+  
+  // Metadati OCR
+  ocrConfidence   Int?
+  ocrRawText      String?            @db.Text
+  
+  notes           String?            @db.Text
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  
+  // Relazioni
+  shipments       Shipment[]
+  documents       Document[]
+  
+  @@map("pickup_orders")
+}
+
+// ============================================
+// 5. SPEDIZIONI E TRASPORTI
+// ============================================
+
+enum ShipmentStatus {
+  PROGRAMMATA
+  IN_CORSO
+  COMPLETATA
+  ANNULLATA
+}
+
+model Shipment {
+  id              String         @id @default(uuid())
+  
+  pickupOrderId   String
+  pickupOrder     PickupOrder    @relation(fields: [pickupOrderId], references: [id])
+  
+  transporterId   String
+  transporter     Entity         @relation("EntityAsTransporter", fields: [transporterId], references: [id])
+  
+  scheduledDate   DateTime
+  completedDate   DateTime?
+  
+  vehiclePlate    String?
+  driverName      String?
+  driverPhone     String?
+  
+  loadedWeight    Decimal?       @db.Decimal(10, 3)
+  unloadedWeight  Decimal?       @db.Decimal(10, 3)
+  packagesCount   Int?
+  
+  status          ShipmentStatus @default(PROGRAMMATA)
+  notes           String?        @db.Text
+  
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  
+  documents       Document[]
+  
+  @@map("shipments")
+}
+
+// ============================================
+// 6. CONFERIMENTI (INGRESSI GIORNALIERI)
+// ============================================
+
+model Delivery {
+  id              String       @id @default(uuid())
+  date            DateTime
+  
+  contributorId   String
+  contributor     Entity       @relation("EntityAsContributor", fields: [contributorId], references: [id])
+  
+  materialType    MaterialType
+  flowType        FlowType?
+  
+  weight          Decimal      @db.Decimal(10, 3)
+  packagesCount   Int          @default(0)
+  
+  documentNumber  String?      // Numero DDT o documento
+  notes           String?      @db.Text
+  
+  operatorId      String
+  operator        User         @relation(fields: [operatorId], references: [id])
+  
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  
+  @@map("deliveries")
+}
+
+// ============================================
+// 7. GIACENZE (PROSPETTO PRODUZIONE)
+// ============================================
+
+model Inventory {
+  id              String       @id @default(uuid())
+  date            DateTime
+  materialType    MaterialType
+  
+  // Bilancio giornaliero (replica Excel)
+  initialStock    Decimal      @db.Decimal(10, 3) // Giacenza iniziale
+  inflows         Decimal      @db.Decimal(10, 3) // Ingressi (conferimenti)
+  processing      Decimal      @db.Decimal(10, 3) // Lavorazioni (input)
+  outflows        Decimal      @db.Decimal(10, 3) // Uscite (spedizioni)
+  finalStock      Decimal      @db.Decimal(10, 3) // Giacenza finale
+  
+  packagesCount   Int          @default(0)        // Numero colli
+  
+  notes           String?      @db.Text
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  
+  @@unique([date, materialType])
+  @@map("inventory")
+}
+
+// ============================================
+// 8. LAVORAZIONI (SEMPLIFICATA)
+// ============================================
+
+enum ProcessingType {
+  SELEZIONE       // Selezione manuale
+  PRESSATURA      // Pressatura materiale
+  MACINAZIONE     // Macinazione
+  TRITURAZIONE    // Triturazione
+}
+
+model Processing {
+  id              String         @id @default(uuid())
+  date            DateTime
+  type            ProcessingType
+  
+  // Input
+  inputMaterial   MaterialType
+  inputWeight     Decimal        @db.Decimal(10, 3)
+  
+  // Output
+  outputMaterial  MaterialType
+  outputWeight    Decimal        @db.Decimal(10, 3)
+  
+  // Metriche
+  yieldPercentage Decimal        @db.Decimal(5, 2) // Resa %
+  efficiency      Decimal        @db.Decimal(5, 2) // Efficienza %
+  
+  operatorId      String
+  operator        User           @relation(fields: [operatorId], references: [id])
+  
+  shift           String?        // Turno di lavoro
+  notes           String?        @db.Text
+  
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  
+  @@map("processings")
+}
+
+// ============================================
+// 9. DOCUMENTI E ALLEGATI
+// ============================================
+
+enum DocumentType {
+  FOTO
+  VIDEO
+  DDT
+  PESATA
+  CONTRATTO
+  ALTRO
+}
+
+model Document {
+  id              String        @id @default(uuid())
+  fileName        String
+  fileUrl         String
+  fileSize        Int
+  mimeType        String
+  type            DocumentType
+  
+  // Relazioni polimorfe
+  pickupOrderId   String?
+  pickupOrder     PickupOrder?  @relation(fields: [pickupOrderId], references: [id])
+  shipmentId      String?
+  shipment        Shipment?     @relation(fields: [shipmentId], references: [id])
+  
+  uploadedAt      DateTime      @default(now())
+  
+  @@map("documents")
+}
+
+// ============================================
+// 10. AUDIT LOG (TRACCIABILITÀ COMPLETA)
+// ============================================
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  STATUS_CHANGE
+  EXPORT
+}
+
+model AuditLog {
+  id          String      @id @default(uuid())
+  userId      String
+  user        User        @relation(fields: [userId], references: [id])
+  
+  action      AuditAction
+  entityType  String      // Nome tabella (es. "PickupOrder")
+  entityId    String      // ID record modificato
+  
+  changes     Json?       // Dettaglio modifiche (before/after)
+  ipAddress   String?
+  userAgent   String?
+  
+  createdAt   DateTime    @default(now())
+  
+  @@map("audit_logs")
+}
